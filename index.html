@@ -1404,28 +1404,57 @@ const checkpoints = TRK.legs.filter(l => l.kind === 'praca').map(l => { const [x
 // placas com o nome real da rua, onde a rua muda
 if (!window.__glowTex) { const gc = document.createElement('canvas'); gc.width = gc.height = 64; const gx = gc.getContext('2d'); const gr = gx.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); gx.fillStyle = gr; gx.fillRect(0, 0, 64, 64); window.__glowTex = new THREE.CanvasTexture(gc); }
 const ANIM = new Set(); // objetos animados dos trechos (gente nas boias)
-// ---------- placas de curva: seta amarela uns 70 m antes de cada virada forte ----------
+// ---------- placas de curva: uma pouco antes de cada curva, com o desenho do tipo dela ----------
+const PLACA_ANTES = 30; // metros entre a placa e o começo da curva
 const CURVAS = [];
 {
-  let ult = -1e9;
-  for (let i = 20; i < TRK.n - 25; i += 2) {
-    const a = i, b = i + 20, c = TRK.DX[a] * TRK.DX[b] + TRK.DZ[a] * TRK.DZ[b];
-    if (c > 0.82) continue; // menos de ~35°
-    const s = a * TRK.step; if (s - ult < 120) continue; ult = s;
-    const lado = TRK.DX[a] * TRK.DZ[b] - TRK.DZ[a] * TRK.DX[b] > 0 ? 1 : -1;
-    CURVAS.push({s: Math.max(30, s - 70), lado});
+  // giro da pista entre dois pontos vizinhos, em graus (+ = direita)
+  const giro = i => Math.atan2(TRK.DX[i - 1] * TRK.DZ[i] - TRK.DZ[i - 1] * TRK.DX[i], TRK.DX[i - 1] * TRK.DX[i] + TRK.DZ[i - 1] * TRK.DZ[i]) * 180 / Math.PI;
+  // acha onde cada curva começa e termina
+  const trechos = []; let cur = null;
+  for (let i = 1; i < TRK.n; i++) {
+    const d = giro(i); if (Math.abs(d) <= 0.9) continue;
+    const lado = d > 0 ? 1 : -1;
+    if (cur && cur.lado === lado && i - cur.b <= 6) cur.b = i;
+    else trechos.push(cur = {a: i - 1, b: i, lado});
+  }
+  const viradas = trechos.map(t => { let ang = 0; for (let i = t.a + 1; i <= t.b; i++) ang += giro(i); return {ini: t.a * TRK.step, fim: t.b * TRK.step, lado: t.lado, ang: Math.abs(ang)}; }).filter(v => v.ang >= 20);
+  let fimAnterior = 0;
+  for (let k = 0; k < viradas.length; k++) {
+    const v = viradas[k], prox = viradas[k + 1];
+    // se não sobra espaço para uma placa entre esta curva e a próxima, uma placa só avisa as duas
+    // (um retorno para o lado oposto não cabe no desenho do "S": ele ganha placa própria, logo após a primeira curva)
+    const junta = !!prox && prox.ini - v.fim <= PLACA_ANTES && (prox.lado === v.lado || (v.ang <= 135 && prox.ang <= 135)), emS = junta && prox.lado !== v.lado;
+    const ang = junta && !emS ? v.ang + prox.ang : v.ang, fim = junta ? prox.fim : v.fim;
+    const tipo = emS ? 's' : ang > 135 ? 'retorno' : ang >= 60 ? 'fechada' : 'suave';
+    // lugar da placa: à direita da pista; se ali for prédio ou outra passagem do percurso, tenta a esquerda
+    // e depois alguns metros antes ou depois, sem voltar para a curva anterior nem encostar nesta
+    const base = Math.max(8, fimAnterior, v.ini - PLACA_ANTES);
+    const livre = ([s, off]) => { const [x, z] = trackAt(s, off); return !insideAny(x, z, 0.3) && routeNear(x, z) >= VIA_LIVRE; };
+    const lugares = [0, -6, 6, -12, 12, -18].filter(d => !d || (base + d >= Math.max(8, fimAnterior) && base + d <= v.ini - 10)).flatMap(d => [[base + d, 6.2], [base + d, -6.2]]);
+    const [s, off] = lugares.find(livre) || [base, 6.2];
+    CURVAS.push({s, off, lado: v.lado, tipo, ini: v.ini, fim});
+    fimAnterior = fim; if (junta) k++;
   }
 }
-function setaTex(lado) {
+function setaTex(tipo, lado) {
   const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
   g.translate(64, 64); g.rotate(Math.PI / 4); g.fillStyle = '#1e5e34'; g.fillRect(-46, -46, 92, 92); g.fillStyle = '#f2c230'; g.fillRect(-40, -40, 80, 80); g.setTransform(1, 0, 0, 1, 0, 0);
-  g.translate(64, 64); if (lado < 0) g.scale(-1, 1);
-  g.strokeStyle = '#1e5e34'; g.lineWidth = 12; g.lineCap = 'round'; g.lineJoin = 'round';
-  g.beginPath(); g.moveTo(-14, 30); g.lineTo(-14, -2); g.quadraticCurveTo(-14, -14, 0, -14); g.lineTo(20, -14); g.stroke();
-  g.fillStyle = '#1e5e34'; g.beginPath(); g.moveTo(34, -14); g.lineTo(14, -30); g.lineTo(14, 2); g.closePath(); g.fill();
+  g.translate(64, 64); if (lado < 0) g.scale(-1, 1); // desenhos feitos para a direita; a esquerda é o espelho
+  g.strokeStyle = g.fillStyle = '#1e5e34'; g.lineWidth = 11; g.lineCap = 'round'; g.lineJoin = 'round';
+  // ponta da seta: base centrada em (x, y), apontando no ângulo a
+  const ponta = (x, y, a) => { g.save(); g.translate(x, y); g.rotate(a); g.beginPath(); g.moveTo(16, 0); g.lineTo(-2, -14); g.lineTo(-2, 14); g.closePath(); g.fill(); g.restore(); };
+  g.beginPath();
+  if (tipo === 'suave') { g.moveTo(-8, 32); g.lineTo(-8, 8); g.quadraticCurveTo(-8, -4, 10, -17); g.stroke(); ponta(10, -17, -0.63); }
+  else if (tipo === 'retorno') { g.moveTo(-15, 31); g.lineTo(-15, -9); g.arc(0, -9, 15, Math.PI, 0); g.lineTo(15, 3); g.stroke(); ponta(15, 4, Math.PI / 2); }
+  else if (tipo === 's') { g.moveTo(-13, 33); g.lineTo(-13, 17); g.bezierCurveTo(-13, 0, 13, 4, 13, -13); g.lineTo(13, -18); g.stroke(); ponta(13, -19, -Math.PI / 2); }
+  else { g.moveTo(-14, 30); g.lineTo(-14, -14); g.lineTo(18, -14); g.stroke(); ponta(18, -14, 0); } // curva fechada: dobra em ângulo reto
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
-const SETA_MAT = {}; for (const l of [-1, 1]) SETA_MAT[l] = new THREE.MeshBasicMaterial({map: setaTex(l), transparent: true, alphaTest: 0.5, side: THREE.DoubleSide});
+const SETA_MAT = {}; // um material por tipo e lado, criado quando aparece pela primeira vez
+const setaMat = (tipo, lado) => SETA_MAT[tipo + lado] || (SETA_MAT[tipo + lado] = new THREE.MeshBasicMaterial({map: setaTex(tipo, lado), transparent: true, alphaTest: 0.5}));
+// verso cinza, para quem passa pela mesma rua no sentido contrário
+const VERSO_MAT = new THREE.MeshBasicMaterial({alphaTest: 0.5, transparent: true, map: (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'); g.translate(64, 64); g.rotate(Math.PI / 4); g.fillStyle = '#7d8078'; g.fillRect(-46, -46, 92, 92); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })()});
 const SETA_G = new THREE.PlaneGeometry(2.4, 2.4), POSTE_SETA_G = new THREE.CylinderGeometry(0.08, 0.08, 3.4, 6), POSTE_SETA_M = new THREE.MeshLambertMaterial({color: 0x9a9c92});
 
 // ---------- o mundo do percurso é montado em trechos de 200 m, só perto da capivara ----------
@@ -1567,8 +1596,10 @@ function buildChunk(k) {
   for (const cv of CURVAS) {
     if (cv.s < s0 || cv.s >= s1) continue;
     const g = new THREE.Group(), post = new THREE.Mesh(POSTE_SETA_G, POSTE_SETA_M); post.position.y = 1.4; g.add(post);
-    const pl = new THREE.Mesh(SETA_G, SETA_MAT[cv.lado]); pl.position.y = 3.6; pl.rotation.y = Math.PI; g.add(pl);
-    keep(placeOnTrack(g, cv.s, 6.2));
+    // a frente do painel fica voltada para quem chega (girado de costas, a seta aparecia espelhada)
+    const pl = new THREE.Mesh(SETA_G, setaMat(cv.tipo, cv.lado)); pl.position.set(0, 3.6, 0.1); g.add(pl);
+    const verso = new THREE.Mesh(SETA_G, VERSO_MAT); verso.position.set(0, 3.6, 0.09); verso.rotation.y = Math.PI; g.add(verso);
+    keep(placeOnTrack(g, cv.s, cv.off));
   }
   // moradores boiando nas boias, acenando
   for (let s = s0 + rnd(30, 90); s < s1; s += rnd(70, 140)) {

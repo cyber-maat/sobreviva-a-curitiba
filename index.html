@@ -655,7 +655,19 @@ const ROUTE_KM = 45;
 function buildRoute() {
   const nodes = new Map();
   const nodeOf = p => { const k = Math.round(p[0] * 2) + ',' + Math.round(p[1] * 2); let n = nodes.get(k); if (!n) nodes.set(k, n = {id: nodes.size, x: p[0], z: p[1], adj: []}); return n; };
+  // o percurso só usa ruas com prédios por perto: algumas ruas do mapa vão muito além da cidade desenhada,
+  // onde fica tudo vazio e, passando de 1450 m do centro, não há mais água nem chão
+  const cantos = D.b.flatMap(b => b[1]);
+  const area = cantos.reduce((r, [x, z]) => [Math.min(r[0], x), Math.max(r[1], x), Math.min(r[2], z), Math.max(r[3], z)], [1e9, -1e9, 1e9, -1e9]);
+  const CEL = 60, comPredio = new Set(cantos.map(([x, z]) => Math.floor(x / CEL) + ',' + Math.floor(z / CEL)));
+  const dentro = ([x, z]) => {
+    if (x < area[0] || x > area[1] || z < area[2] || z > area[3]) return false;
+    const i = Math.floor(x / CEL), j = Math.floor(z / CEL); // tem prédio nesta quadra ou numa vizinha?
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if (comPredio.has((i + a) + ',' + (j + b))) return true;
+    return false;
+  };
   for (const [, , pts] of D.r) for (let i = 0; i < pts.length - 1; i++) {
+    if (!dentro(pts[i]) || !dentro(pts[i + 1])) continue;
     const a = nodeOf(pts[i]), b = nodeOf(pts[i + 1]);
     if (a !== b && !a.adj.includes(b)) { a.adj.push(b); b.adj.push(a); }
   }
@@ -750,7 +762,7 @@ function buildRoute() {
   return {rev, n, step: STEP, len: (n - 1) * STEP, X, Z, DX, DZ, near, nearest: nearestS, legs: legs.map(l => ({s: Math.min((n - 1) * STEP, cum[l.k]), name: l.name, kind: l.kind}))};
 }
 // sorteia o percurso de novo se sobrar alguma meia-volta
-const TRK = (() => { let r; for (let k = 0; k < 6; k++) { r = buildRoute(); if (!r.rev) break; } return r; })();
+const TRK = (() => { let r; for (let k = 0; k < 12; k++) { r = buildRoute(); if (!r.rev) break; } return r; })();
 const routeNear = TRK.near;
 window.__TRK = TRK;
 // empurra para fora do corredor qualquer vértice de prédio que invada as 3 faixas
